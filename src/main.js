@@ -6,11 +6,14 @@ import { renderAnalytics, renderClusters, renderNodes, renderSync } from './feat
 import { renderBackup, renderCost, renderRunbooks, renderSettings, renderTopology } from './features/workspace.js';
 
 const pages = { overview: renderOverview, nodes: renderNodes, sync: renderSync, analytics: renderAnalytics, clusters: renderClusters, topology: renderTopology, runbooks: renderRunbooks, cost: renderCost, backup: renderBackup, settings: renderSettings };
+let disposePage = null;
 function navigate(tab) {
   const target = pages[tab] ? tab : 'overview';
+  disposePage?.();
+  disposePage = null;
   setActiveNav(target);
   $('#heading-actions').innerHTML = target === 'overview' ? '<span class="heading-date">MONDAY, DECEMBER 16</span>' : '';
-  pages[target]();
+  disposePage = pages[target]() || null;
   $('#sidebar').classList.remove('sidebar-open');
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
