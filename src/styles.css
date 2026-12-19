@@ -87,3 +87,22 @@
 @media(max-width:760px){.sidebar{width:254px;padding:20px 13px 12px}.sidebar .brand{justify-content:flex-start;padding:0 5px}.sidebar .brand-copy,.sidebar .nav-link-label,.sidebar .nav-caption,.sidebar .sidebar-bottom .side-action>span:last-child{display:block}.sidebar .nav-link{justify-content:flex-start;gap:11px;padding:0 10px}.sidebar .nav-group{margin-bottom:18px}.sidebar .nav-link kbd{display:none}.sidebar-expanded .sidebar{width:254px}.main-area,.sidebar-expanded .main-area{margin-left:0}.sidebar .sidebar-bottom .side-action{justify-content:flex-start;padding:0 10px}.topbar{gap:8px;padding:0 12px}.header-brand{min-width:0}.header-title{font-size:8px;white-space:nowrap}.status-pill{display:none}.pro-tools{gap:4px}.pro-chip{height:26px;padding:0 6px;font-size:8px}.page-wrap{padding-top:17px}.performance-page-head{align-items:flex-start;flex-wrap:wrap}.performance-page-head .live-controls{width:100%;justify-content:flex-end}.gauge-summary{grid-template-columns:repeat(2,1fr)}.gauge-card{padding:9px 7px}.gauge-read strong{font-size:21px}.analytics-grid{grid-template-columns:1fr}}
 @media(max-width:430px){.header-title{display:none}.tab-crumb{font-size:8px}.pro-chip{padding:0 5px}.topbar{gap:6px}.health-chip>span:last-child{display:none}.overview-toolbar .live-label{gap:4px}.overview-toolbar .live-label #api-live-status{max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.network-metrics>div{padding:8px 5px}.gauge-summary>div{padding:9px}.smart-health-row{grid-template-columns:90px 1fr 48px}}
 @media print{.sidebar,.topbar,.overview-toolbar,.pro-tools,.button,.runbook-actions{display:none!important}.main-area,.sidebar-expanded .main-area{margin:0}.page-wrap{max-width:none;padding:0}.panel,.metric-card{break-inside:avoid;box-shadow:none;background:#fff;color:#111;border:1px solid #bbb}.panel-header h2,.metric-value,.metric-label{color:#111}}
+
+/* Fix native-looking preset chips and compact monitoring summary at dashboard widths */
+#page-content,.page-wrap{min-width:0;width:100%}
+.gauge-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;width:100%;margin:0 0 13px}
+.gauge-summary>div{min-width:0;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:11px 13px;border:1px solid var(--border);border-radius:9px;background:linear-gradient(145deg,#151d26ed,#121920ed)}
+.gauge-summary>div>span{font-size:9px;line-height:1.3;color:#92a0ae}
+.gauge-summary>div>strong{font:600 12px 'Space Grotesk';white-space:nowrap;color:#e8eef5}
+.gauge-summary>div>.text-green{color:#48ce91}
+.gauges-grid{width:100%;grid-template-columns:repeat(4,minmax(0,1fr));align-items:stretch}
+.gauge-card{width:100%;overflow:hidden}
+.chip{display:inline-flex;align-items:center;justify-content:center;min-height:27px;border:1px solid #344252;border-radius:7px;background:#1a242f;color:#b8c5d1;font:500 9px 'DM Sans';line-height:1.2;white-space:nowrap;cursor:pointer;transition:background .15s,border-color .15s,color .15s}
+.chip:hover{background:#223242;border-color:#45617a;color:#e3edf6}
+.query-presets .chip,.template-list .chip{background:#19232e;border-color:#344252;color:#aebbc8}
+.query-presets .chip:focus-visible,.template-list .chip:focus-visible{outline:2px solid #3996dc;outline-offset:2px}
+.performance-page-head .live-controls{margin-left:auto;flex:0 0 auto;white-space:nowrap}
+.performance-page-head .hint{max-width:100%}
+@media(max-width:1150px){.gauges-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.gauge-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:760px){.performance-page-head .live-controls{width:100%;margin-left:0}.gauge-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:420px){.gauge-summary{grid-template-columns:1fr 1fr;gap:6px}.gauge-summary>div{padding:8px}.gauge-summary>div>span{font-size:8px}.gauge-summary>div>strong{font-size:10px}}
