@@ -43,7 +43,7 @@ export function renderOverview() {
   const paintMarket=item=>{
     if(!mounted||!item?.symbol)return;
     const row=$(`[data-symbol="${item.symbol}"]`,page);if(!row)return;
-    const priceLabel=row.querySelector('.coin-data');const price=Number(item.lastPrice);
+    const priceLabel=row.querySelector('.coin-data');const price=Number(item.lastPrice??item.price);
     if(priceLabel&&Number.isFinite(price)&&price>0){const coin=coins.find(value=>`${value.symbol}USDT`===item.symbol);priceLabel.textContent=`${coin?.share||0}% Data · $${price.toLocaleString('en-US',{maximumSignificantDigits:8})}`;}
   };
   const loadMarkets=async()=>{

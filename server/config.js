@@ -6,6 +6,8 @@ const symbols = (process.env.BINANCE_SYMBOLS || 'BTCUSDT,ETHUSDT,SOLUSDT,ADAUSDT
 export const config = {
   port: Number(process.env.API_PORT || 3001),
   databaseUrl: process.env.DATABASE_URL,
+  redisUrl: process.env.REDIS_URL || '',
+  marketCacheTtlSeconds: Number(process.env.MARKET_CACHE_TTL_SECONDS || 60),
   pgSsl: process.env.PGSSL === 'require',
   pgSslRejectUnauthorized: process.env.PGSSL_REJECT_UNAUTHORIZED !== 'false',
   apiToken: process.env.API_TOKEN || '',
@@ -27,4 +29,7 @@ if (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535) {
 }
 if (!config.symbols.length || config.symbols.length > config.maxSymbols) {
   throw new Error(`BINANCE_SYMBOLS must contain between 1 and ${config.maxSymbols} symbols`);
+}
+if (!Number.isInteger(config.marketCacheTtlSeconds) || config.marketCacheTtlSeconds < 5 || config.marketCacheTtlSeconds > 86400) {
+  throw new Error('MARKET_CACHE_TTL_SECONDS must be an integer between 5 and 86400');
 }
