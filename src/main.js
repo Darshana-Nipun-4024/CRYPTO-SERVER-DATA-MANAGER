@@ -64,7 +64,7 @@ window.addEventListener('keydown', event => {
 
 navigate(location.hash.slice(1) || 'overview');
 ['mousemove','keydown','click','scroll','wheel','touchstart'].forEach(name=>window.addEventListener(name,()=>{if(!idleLocked)lastActivity=Date.now();},{passive:true}));
-window.setInterval(()=>{const idleMin=Number(load('workspace',{idleMin:0}).idleMin)||0;if(idleMin>0&&!idleLocked&&Date.now()-lastActivity>=idleMin*60000)lockSession();},1000);
+window.setInterval(()=>{const workspaceIdle=Number(load('workspace',{idleMin:0}).idleMin)||0;const serverTimeout=Number(load('settings',{sessionTimeout:30}).sessionTimeout)||0;const idleMin=workspaceIdle||serverTimeout;if(idleMin>0&&!idleLocked&&Date.now()-lastActivity>=idleMin*60000)lockSession();},1000);
 
 window.setInterval(() => {
   if (location.hash && location.hash !== '#overview') return;
