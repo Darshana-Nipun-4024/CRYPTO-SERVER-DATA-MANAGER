@@ -8,6 +8,7 @@ A responsive operations dashboard plus a Node.js / Express API for ingesting pub
 
 - Node.js 20 or later
 - PostgreSQL 14 or later
+- Optional Redis 6.2 or later for shared hot-price caching (the API gracefully falls back to PostgreSQL if Redis is not configured or temporarily unavailable)
 - Network access from the API server to your PostgreSQL instance and Binance public market-data API/stream hosts
 
 ## Setup
@@ -18,6 +19,8 @@ cp .env.example .env
 ```
 
 Edit `.env` and set `DATABASE_URL` to the existing PostgreSQL connection string. The service applies `server/db/schema.sql` at startup using idempotent `CREATE ... IF NOT EXISTS` statements. It needs permission to create tables and indexes in the configured database. Do not commit `.env` or put credentials in source code.
+
+For shared low-latency reads, set `REDIS_URL` (for example `redis://127.0.0.1:6379`). Binance WebSocket ticker and best-bid/ask events update Redis hashes with a configurable `MARKET_CACHE_TTL_SECONDS` (default 60). `/api/coins` and `/api/market/:symbol` read these hot values first; a cache miss or Redis outage falls back to PostgreSQL. PostgreSQL remains the durable source of truth. Redis is optional for development, but recommended for production reads.
 
 For a managed PostgreSQL service, set `PGSSL=require`. Keep `PGSSL_REJECT_UNAUTHORIZED=true` unless you are intentionally using a local/test certificate.
 
@@ -43,7 +46,7 @@ For cross-origin deployments, set `ALLOWED_ORIGINS` to a comma-separated exact l
 
 ## Binance ingestion
 
-`BINANCE_SYMBOLS` is a comma-separated allowlist (defaults to BTCUSDT, ETHUSDT, SOLUSDT, ADAUSDT, DOGEUSDT, LTCUSDT). Startup fetches Binance spot exchange metadata, connects to combined `@ticker` and `@bookTicker` streams, and retries disconnected streams with exponential backoff. REST calls are paced and retry Binance 429/418 rate limits using `Retry-After` when supplied. Recent one-minute klines are initially backfilled and then refreshed periodically.
+`BINANCE_SYMBOLS` is a comma-separated allowlist (defaults to BTCUSDT, ETHUSDT, SOLUSDT, ADAUSDT, DOGEUSDT, LTCUSDT). Startup fetches Binance spot exchange metadata, connects to combined `@ticker` and `@bookTicker` streams, and retries disconnected streams with exponential backoff. Real-time prices and top-of-book changes come from these WebSocket streams—not REST ticker polling—and are broadcast to UI clients, persisted in batches, and written to the Redis hot cache. REST is limited to exchange metadata and initial/periodic historical-kline backfill. REST calls are paced and retry Binance 429/418 rate limits using `Retry-After` when supplied.
 
 The order-book API exposes Binance **best bid/ask and quantities** from `@bookTicker`; it is not a full depth snapshot/order-book implementation.
 
@@ -53,7 +56,7 @@ All responses are JSON. Unless `API_TOKEN` is empty in local development, send `
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/api/health` | PostgreSQL and Binance connection health |
+| `GET` | `/api/health` | PostgreSQL, Binance WebSocket, and optional Redis cache health |
 | `GET` | `/api/coins` | Coin metadata, latest price/24h metrics, and best bid/ask |
 | `GET` | `/api/market/:symbol` | Latest ticker and top-of-book for one symbol |
 | `GET` | `/api/market/:symbol/history?interval=1m&limit=200` | Stored historical kline points (`limit` up to 1000; optional `from` / `to` ISO dates) |
@@ -81,7 +84,7 @@ The API applies Helmet security headers, a JSON body-size limit, per-IP rate lim
 - `sync_jobs`: persistent queue state and progress with status/time indexes.
 - `storage_clusters`: optional configured cluster capacity metadata.
 
-Real-time observations are buffered and inserted in batches; latest-market and order-book rows are upserted. If PostgreSQL drops temporarily, the in-memory market queue is retried up to its configured bound (`maxWsQueue`); oldest pending events are dropped only on overflow and the drop count is reported in storage/stream health. For durable buffering across process restarts, add a message broker or local write-ahead queue.
+Real-time observations are buffered and inserted in batches; latest-market and order-book rows are upserted. Redis holds expiring latest ticker/book fields for fast reads while PostgreSQL remains durable history. If Redis is unavailable, the API reads from PostgreSQL; if PostgreSQL drops temporarily, the in-memory market queue is retried up to its configured bound (`maxWsQueue`); oldest pending events are dropped only on overflow and the drop count is reported in storage/stream health. For durable buffering across process restarts, add a message broker or local write-ahead queue.
 
 ## Project structure
 
@@ -101,6 +104,7 @@ Real-time observations are buffered and inserted in batches; latest-market and o
 │   └── services/
 │       ├── binance.js        # REST sync, market WebSocket, backoff
 │       ├── market-store.js   # Normalize, broadcast, batch persistence
+│       ├── price-cache.js    # Optional Redis hot-price cache and health
 │       └── bandwidth.js      # Periodic ingress/egress accounting
 └── src/
     ├── main.js

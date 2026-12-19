@@ -1,6 +1,7 @@
 import { pool } from '../db/pool.js';
 import { config } from '../config.js';
 import { recordIngest } from './bandwidth.js';
+import { cacheMarketFields } from './price-cache.js';
 
 const queue = [];
 const latest = new Map();
@@ -35,12 +36,21 @@ export function acceptTicker(symbol, ticker, bytes = 0) {
   const coinId = coinIds.get(symbol);
   if (!coinId) return;
   const item = {
-    symbol, coinId, price: ticker.lastPrice, priceChangePct: ticker.priceChangePercent,
+    symbol, coinId, price: ticker.lastPrice, lastPrice: ticker.lastPrice,
+    priceChangePct: ticker.priceChangePercent, priceChangePercent: ticker.priceChangePercent,
     quoteVolume: ticker.quoteVolume, tradeCount: ticker.trades,
     eventTime: new Date(Number(ticker.eventTime) || Date.now()).toISOString(),
     updatedAt: new Date().toISOString()
   };
   latest.set(symbol, { ...latest.get(symbol), ...item });
+  void cacheMarketFields(symbol, {
+    lastPrice: ticker.lastPrice,
+    priceChangePercent: ticker.priceChangePercent,
+    quoteVolume: ticker.quoteVolume,
+    tradeCount: ticker.trades,
+    eventTime: item.eventTime,
+    updatedAt: item.updatedAt
+  });
   enqueue({ kind: 'ticker', ...item });
   recordIngest(bytes, 1);
   broadcast('ticker', latest.get(symbol));
@@ -56,6 +66,13 @@ export function acceptBook(symbol, book, bytes = 0) {
     updatedAt: new Date().toISOString()
   };
   books.set(symbol, item);
+  void cacheMarketFields(symbol, {
+    bidPrice: book.bidPrice,
+    bidQuantity: book.bidQuantity,
+    askPrice: book.askPrice,
+    askQuantity: book.askQuantity,
+    bookEventTime: item.eventTime
+  });
   const current = latest.get(symbol);
   if (current) latest.set(symbol, { ...current, ...item });
   enqueue({ kind: 'book', ...item });
