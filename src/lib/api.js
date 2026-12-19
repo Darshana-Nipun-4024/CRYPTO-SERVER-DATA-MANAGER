@@ -10,6 +10,10 @@ export function hasApiToken() {
   return Boolean(sessionStorage.getItem(TOKEN_KEY));
 }
 
+export function getApiToken() {
+  return sessionStorage.getItem(TOKEN_KEY) || '';
+}
+
 export async function apiRequest(path, options = {}) {
   const token = sessionStorage.getItem(TOKEN_KEY);
   const headers = new Headers(options.headers || {});

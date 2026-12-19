@@ -106,3 +106,7 @@
 @media(max-width:1150px){.gauges-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.gauge-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:760px){.performance-page-head .live-controls{width:100%;margin-left:0}.gauge-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:420px){.gauge-summary{grid-template-columns:1fr 1fr;gap:6px}.gauge-summary>div{padding:8px}.gauge-summary>div>span{font-size:8px}.gauge-summary>div>strong{font-size:10px}}
+.api-field{align-items:center;flex-wrap:wrap}
+.api-field .text-input{flex:1 1 190px}
+.api-field .button{flex:0 0 auto}
+@media(max-width:760px){.api-field .text-input{flex-basis:100%}}
