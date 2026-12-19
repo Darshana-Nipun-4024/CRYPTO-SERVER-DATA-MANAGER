@@ -1,14 +1,16 @@
 export const navItems = [
-  { id: 'overview', label: 'Overview', icon: '◫', group: 'Monitor' },
-  { id: 'nodes', label: 'Node telemetry', icon: '◉', group: 'Monitor' },
-  { id: 'sync', label: 'Sync queues', icon: '⇄', group: 'Monitor' },
+  { id: 'overview', label: 'Dashboard Overview', icon: '▦', group: 'Monitor' },
+  { id: 'gauges', label: 'Performance Gauges', icon: '◴', group: 'Monitor' },
+  { id: 'nodes', label: 'Node Telemetry', icon: '◉', group: 'Monitor' },
+  { id: 'sync', label: 'Sync Queues', icon: '⌛', group: 'Monitor' },
   { id: 'analytics', label: 'Analytics', icon: '▥', group: 'Monitor' },
-  { id: 'clusters', label: 'Storage clusters', icon: '▤', group: 'Manage' },
-  { id: 'topology', label: 'Network topology', icon: '⌘', group: 'Manage' },
-  { id: 'runbooks', label: 'Runbooks', icon: '☷', group: 'Manage' },
-  { id: 'cost', label: 'Cost & budget', icon: '$', group: 'Manage' },
+  { id: 'clusters', label: 'Storage Clusters', icon: '▤', group: 'Monitor' },
+  { id: 'topology', label: 'Network Topology', icon: '⌘', group: 'Manage' },
+  { id: 'runbooks', label: 'Runbooks & Flows', icon: '⑂', group: 'Manage' },
+  { id: 'cost', label: 'Cost & Budget', icon: '$', group: 'Manage' },
   { id: 'backup', label: 'Backup & DR', icon: '⟳', group: 'Manage' },
-  { id: 'settings', label: 'Settings', icon: '⚙', group: 'System' }
+  { id: 'query', label: 'Query Console', icon: '>_', group: 'Manage' },
+  { id: 'settings', label: 'Server Settings', icon: '⚙', group: 'System' }
 ];
 
 export const coins = [
