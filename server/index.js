@@ -7,6 +7,7 @@ import { checkDatabase, pool } from './db/pool.js';
 import { recordEgress, startBandwidthLogger, stopBandwidthLogger } from './services/bandwidth.js';
 import { startBinance, stopBinance } from './services/binance.js';
 import { getMarketSnapshot, setWebSocketClientCount, subscribeMarket, startMarketStore, stopMarketStore } from './services/market-store.js';
+import { startPriceCache, stopPriceCache } from './services/price-cache.js';
 
 const server = createServer(app);
 const websocketServer = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024, perMessageDeflate: false });
@@ -103,6 +104,7 @@ async function shutdown(signal) {
   await stopBinance();
   await stopMarketStore();
   await stopBandwidthLogger();
+  await stopPriceCache();
   await pool.end();
   websocketServer.close();
 }
@@ -113,6 +115,7 @@ try {
   if (process.env.NODE_ENV === 'production' && !config.apiToken) console.warn('[security] API_TOKEN is unset; configure it before exposing this service publicly');
   await waitForDatabase();
   await migrate();
+  await startPriceCache();
   await startMarketStore();
   startBandwidthLogger();
   server.listen(config.port, '0.0.0.0', () => console.info(`[server] Crypto Server Data Manager API listening on 0.0.0.0:${config.port}`));

@@ -3,6 +3,7 @@ import { pool } from '../db/pool.js';
 import { config } from '../config.js';
 import { getBinanceHealth } from '../services/binance.js';
 import { getMarketSnapshot, getStoreHealth } from '../services/market-store.js';
+import { cacheMarketFields, getCachedMarketSnapshots, getPriceCacheHealth } from '../services/price-cache.js';
 
 export const api = Router();
 const validSymbol = /^[A-Z0-9]{3,24}$/;
@@ -10,28 +11,72 @@ const validIntervals = new Set(['1m','3m','5m','15m','30m','1h','2h','4h','6h','
 const validBuckets = new Map([['1m',60],['5m',300],['15m',900],['1h',3600],['6h',21600],['1d',86400]]);
 const validWindows = new Map([['1h',3600],['6h',21600],['24h',86400],['7d',604800],['30d',2592000]]);
 const sendError = (res, status, code, message) => res.status(status).json({ error: { code, message } });
+const marketFields = row => ({
+  lastPrice: row.lastPrice, priceChangePercent: row.priceChangePercent, quoteVolume: row.quoteVolume,
+  tradeCount: row.tradeCount, eventTime: row.eventTime, updatedAt: row.updatedAt,
+  bidPrice: row.bidPrice, bidQuantity: row.bidQuantity, askPrice: row.askPrice,
+  askQuantity: row.askQuantity, bookEventTime: row.bookEventTime
+});
 
 api.get('/health', async (req, res) => {
   let database = false;
   try { await pool.query('SELECT 1'); database = true; } catch {}
   const binance = getBinanceHealth();
-  res.status(database ? 200 : 503).json({ status: database ? 'ok' : 'degraded', database, binance, timestamp: new Date().toISOString() });
+  const cache = getPriceCacheHealth();
+  res.status(database ? 200 : 503).json({ status: database ? 'ok' : 'degraded', database, binance, cache, timestamp: new Date().toISOString() });
 });
 
 api.get('/coins', async (req, res, next) => {
   try {
-    const result = await pool.query(`
-      SELECT c.symbol, c.base_asset AS "baseAsset", c.quote_asset AS "quoteAsset", c.display_name AS "displayName",
-        c.status, c.binance_status AS "exchangeStatus", c.metadata,
-        m.last_price AS "lastPrice", m.price_change_pct AS "priceChangePercent", m.quote_volume AS "quoteVolume",
-        m.trade_count AS "tradeCount", m.event_time AS "eventTime",
-        b.bid_price AS "bidPrice", b.bid_quantity AS "bidQuantity", b.ask_price AS "askPrice",
-        b.ask_quantity AS "askQuantity", b.event_time AS "bookEventTime"
-      FROM coins c LEFT JOIN current_market m ON m.coin_id = c.id LEFT JOIN order_book_tops b ON b.coin_id = c.id
-      WHERE ($1::text IS NULL OR c.status = $1)
-      ORDER BY c.symbol
-    `, [typeof req.query.status === 'string' ? req.query.status : null]);
-    res.json({ data: result.rows, binance: getBinanceHealth(), timestamp: new Date().toISOString() });
+    const status = typeof req.query.status === 'string' ? req.query.status : null;
+    const cacheHealth = getPriceCacheHealth();
+    if (cacheHealth.connection !== 'ready') {
+      const result = await pool.query(`
+        SELECT c.symbol, c.base_asset AS "baseAsset", c.quote_asset AS "quoteAsset", c.display_name AS "displayName",
+          c.status, c.binance_status AS "exchangeStatus", c.metadata,
+          m.last_price AS "lastPrice", m.price_change_pct AS "priceChangePercent", m.quote_volume AS "quoteVolume",
+          m.trade_count AS "tradeCount", m.event_time AS "eventTime", m.updated_at AS "updatedAt",
+          b.bid_price AS "bidPrice", b.bid_quantity AS "bidQuantity", b.ask_price AS "askPrice",
+          b.ask_quantity AS "askQuantity", b.event_time AS "bookEventTime"
+        FROM coins c LEFT JOIN current_market m ON m.coin_id = c.id
+        LEFT JOIN order_book_tops b ON b.coin_id = c.id
+        WHERE ($1::text IS NULL OR c.status = $1) ORDER BY c.symbol
+      `, [status]);
+      res.json({ data: result.rows, binance: getBinanceHealth(), cache: cacheHealth, timestamp: new Date().toISOString() });
+      return;
+    }
+    const coinsResult = await pool.query(`
+      SELECT symbol, base_asset AS "baseAsset", quote_asset AS "quoteAsset", display_name AS "displayName",
+        status, binance_status AS "exchangeStatus", metadata
+      FROM coins WHERE ($1::text IS NULL OR status = $1) ORDER BY symbol
+    `, [status]);
+    const symbols = coinsResult.rows.map(row => row.symbol);
+    const cached = await getCachedMarketSnapshots(symbols);
+    const missing = symbols.filter(symbol => {
+      const fields = cached.get(symbol);
+      return !fields?.lastPrice || !fields?.bidPrice;
+    });
+    const fallback = new Map();
+    if (missing.length) {
+      const result = await pool.query(`
+        SELECT c.symbol, m.last_price AS "lastPrice", m.price_change_pct AS "priceChangePercent",
+          m.quote_volume AS "quoteVolume", m.trade_count AS "tradeCount", m.event_time AS "eventTime",
+          m.updated_at AS "updatedAt", b.bid_price AS "bidPrice", b.bid_quantity AS "bidQuantity",
+          b.ask_price AS "askPrice", b.ask_quantity AS "askQuantity", b.event_time AS "bookEventTime"
+        FROM coins c LEFT JOIN current_market m ON m.coin_id = c.id
+        LEFT JOIN order_book_tops b ON b.coin_id = c.id WHERE c.symbol = ANY($1::text[])
+      `, [missing]);
+      for (const row of result.rows) {
+        fallback.set(row.symbol, marketFields(row));
+        void cacheMarketFields(row.symbol, marketFields(row));
+      }
+    }
+    const data = coinsResult.rows.map(coin => ({
+      ...coin,
+      ...fallback.get(coin.symbol),
+      ...cached.get(coin.symbol)
+    }));
+    res.json({ data, binance: getBinanceHealth(), cache: cacheHealth, timestamp: new Date().toISOString() });
   } catch (error) { next(error); }
 });
 
@@ -39,6 +84,13 @@ api.get('/market/:symbol', async (req, res, next) => {
   const symbol = String(req.params.symbol).toUpperCase();
   if (!validSymbol.test(symbol)) return sendError(res, 400, 'INVALID_SYMBOL', 'Symbol format is invalid.');
   try {
+    const cached = (await getCachedMarketSnapshots([symbol])).get(symbol);
+    if (getPriceCacheHealth().connection === 'ready' && cached?.lastPrice && cached?.bidPrice) {
+      const coin = await pool.query(`SELECT symbol, status, binance_status AS "exchangeStatus" FROM coins WHERE symbol = $1`, [symbol]);
+      if (!coin.rowCount) return sendError(res, 404, 'COIN_NOT_FOUND', `No market is configured for ${symbol}.`);
+      res.json({ data: { ...coin.rows[0], ...cached } });
+      return;
+    }
     const result = await pool.query(`
       SELECT c.symbol, c.status, c.binance_status AS "exchangeStatus",
         m.last_price AS "lastPrice", m.price_change_pct AS "priceChangePercent", m.quote_volume AS "quoteVolume",
@@ -49,6 +101,7 @@ api.get('/market/:symbol', async (req, res, next) => {
       WHERE c.symbol = $1
     `, [symbol]);
     if (!result.rowCount) return sendError(res, 404, 'COIN_NOT_FOUND', `No market is configured for ${symbol}.`);
+    void cacheMarketFields(symbol, marketFields(result.rows[0]));
     res.json({ data: result.rows[0] });
   } catch (error) { next(error); }
 });
@@ -80,7 +133,7 @@ api.get('/streams', async (req, res, next) => {
   try {
     const snapshot = getMarketSnapshot();
     const result = await pool.query(`SELECT symbol, status FROM coins WHERE status = 'active' ORDER BY symbol`);
-    res.json({ activeStreams: result.rows.map(row => row.symbol), markets: snapshot.markets, orderBooks: snapshot.orderBooks, binance: getBinanceHealth(), websocketClients: getStoreHealth().websocketClients });
+    res.json({ activeStreams: result.rows.map(row => row.symbol), markets: snapshot.markets, orderBooks: snapshot.orderBooks, binance: getBinanceHealth(), cache: getPriceCacheHealth(), websocketClients: getStoreHealth().websocketClients });
   } catch (error) { next(error); }
 });
 
