@@ -6,7 +6,7 @@ import { toast } from '../components/toast.js';
 
 const jobs = load('jobs', initialJobs);
 let selectedCluster = clusters[0].id;
-const settings = load('settings', { serverName: 'csdm-node-01', bandwidth: 2500, maxJobs: 3, twoFactor: true, autoSync: true, criticalOnly: false, threshold: 85 });
+const settings = load('settings', { serverName: 'csdm-node-01', region: 'ap-southeast-1', sessionTimeout: 30, bandwidth: 2500, maxJobs: 3, twoFactor: true, autoSync: true, emailAlerts: true, criticalOnly: false, threshold: 85 });
 
 const card = (title, subtitle, content, cls='') => `<article class="panel ${cls}"><div class="panel-header"><div><h2>${title}</h2>${subtitle ? `<p>${subtitle}</p>` : ''}</div></div>${content}</article>`;
 
