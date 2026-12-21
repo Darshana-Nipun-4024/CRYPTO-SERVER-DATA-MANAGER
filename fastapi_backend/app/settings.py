@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 
@@ -23,6 +24,7 @@ def _int_env(name: str, default: int, *, minimum: int, maximum: int) -> int:
 class Settings:
     database_url: str
     api_token: str
+    control_agent_tokens: dict[str, str]
     allowed_origins: tuple[str, ...]
     environment: str
     pool_min_size: int
@@ -41,9 +43,19 @@ class Settings:
     def from_env(cls) -> "Settings":
         pool_min = _int_env("DB_POOL_MIN_SIZE", 2, minimum=1, maximum=100)
         pool_max = _int_env("DB_POOL_MAX_SIZE", 20, minimum=pool_min, maximum=500)
+        try:
+            control_agent_tokens = json.loads(os.getenv("CONTROL_AGENT_TOKENS", "{}"))
+        except json.JSONDecodeError as exc:
+            raise ValueError("CONTROL_AGENT_TOKENS must be a JSON object keyed by agent ID") from exc
+        if not isinstance(control_agent_tokens, dict) or any(
+            not isinstance(agent_id, str) or not agent_id or not isinstance(token, str) or len(token) < 24
+            for agent_id, token in control_agent_tokens.items()
+        ):
+            raise ValueError("CONTROL_AGENT_TOKENS must map agent IDs to secrets of at least 24 characters")
         return cls(
             database_url=os.getenv("TIMESCALEDB_URL", "").strip(),
             api_token=os.getenv("TELEMETRY_API_TOKEN", ""),
+            control_agent_tokens=control_agent_tokens,
             allowed_origins=tuple(
                 origin.strip().rstrip("/")
                 for origin in os.getenv("TELEMETRY_ALLOWED_ORIGINS", "").split(",")

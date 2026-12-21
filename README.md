@@ -100,13 +100,23 @@ The API uses an asyncpg pool (`DB_POOL_MIN_SIZE` / `DB_POOL_MAX_SIZE`), bounded 
 | `GET`, `PATCH` | `/api/v1/alerts`, `/api/v1/alerts/{alert_id}` | Critical/open alerts and acknowledge/resolve actions |
 | `POST` | `/api/v1/ingest/batch` | Queue a bounded batch of storage, per-coin streams, node sync, host resource, queue, and alert samples |
 | `GET` | `/api/v1/ingest/status` | Batch queue and writer health |
-| `WS` | `/api/v1/ws/telemetry` | Ready snapshot and live committed telemetry/alert updates |
+| `GET` | `/api/v1/dashboard/overview`, `/api/v1/analytics/summary`, `/api/v1/nodes`, `/api/v1/topology` | Aggregated overview, analytics, node state, and graph inventory |
+| `GET`, `PUT` | `/api/v1/clusters`, `/api/v1/clusters/{cluster_id}` | Storage-cluster inventory and drive associations |
+| `PUT` | `/api/v1/topology/links/{link_id}` | Maintain network topology edges |
+| `GET`, `PUT`, `DELETE` | `/api/v1/runbooks`, `/api/v1/runbooks/{runbook_id}` | Typed operational runbook definitions |
+| `GET`, `POST` | `/api/v1/backups` | Backup history and asynchronous backup commands |
+| `POST`, `GET` | `/api/v1/commands` | Durable, idempotent command queue and status |
+| `POST` | `/api/v1/agents/commands/poll`, `/api/v1/agents/commands/{id}/result` | Separately authenticated agents lease and report commands |
+| `POST` | `/api/v1/query/execute` | Bounded, read-only query templates over approved datasets |
+| `WS` | `/api/v1/ws/telemetry` | Ready snapshot and live committed telemetry/alert/control events |
 
-Protected REST calls use `Authorization: Bearer <TELEMETRY_API_TOKEN>`. If a token is configured, WebSocket clients send `{ "type": "auth", "token": "..." }` as their first JSON message. WebSocket origins are checked against `TELEMETRY_ALLOWED_ORIGINS` (or same-host origins when no list is configured). Production startup rejects missing/short API tokens. The schema defines five Timescale hypertables, indexes, compression/retention policies, and minute/hour/five-minute Continuous Aggregates for storage, streams, host resources, node sync, and queue health.
+Protected dashboard REST calls use `Authorization: Bearer <TELEMETRY_API_TOKEN>`. Command agents use separate per-host `CONTROL_AGENT_TOKENS` secrets sent in `X-Control-Agent-Token`, so the dashboard bearer cannot claim or report agent work. If a token is configured, WebSocket clients send `{ "type": "auth", "token": "..." }` as their first JSON message. WebSocket origins are checked against `TELEMETRY_ALLOWED_ORIGINS` (or same-host origins when no list is configured). Production startup rejects missing/short API tokens. The schema defines five Timescale hypertables, indexes, compression/retention policies, and minute/hour/five-minute Continuous Aggregates for storage, streams, host resources, node sync, and queue health.
 
 The Settings screen includes the FastAPI base URL, bearer-key rotation, TimescaleDB connection URL, and pool-size controls. The database URL and rotated API key are write-only from the UI: the backend validates a replacement TimescaleDB pool before switching traffic, then saves credentials using Fernet encryption to `RUNTIME_CONFIG_FILE` with owner-only file permissions. Set `CONFIG_ENCRYPTION_KEY` from your secret manager (generate one with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`) and mount the runtime-config directory on persistent storage. Back up the encryption key separately. Without that key, saved credential updates are disabled and the Settings page reports that configuration remains environment-managed. The UI keeps its API bearer token in tab-scoped session storage; database credentials are never persisted in browser storage. When using Vite, `/api/v1` proxies to FastAPI on port 8000 and `/api` continues to proxy to Express on port 3001.
 
-Run the Python tests from the service directory with `pytest`. The companion host-side collector is in `backend/telemetry_agent.py`; install its dependencies from `backend/requirements.txt` and configure source endpoints in `backend/.env.example`. It samples host resources and partitions locally, polls optional node/queue/coin JSON endpoints concurrently, then submits bounded async batches. See `backend/README.md` for the adapter payload formats.
+Dashboard control operations are persisted to `dashboard_commands` and return immediately; agents claim them separately with row leases and `FOR UPDATE SKIP LOCKED`. The telemetry ingestion worker and agent sampler remain independent of command execution. Commands use a typed allowlist, idempotency keys, bounded payloads, and agent-reported results; no arbitrary shell execution is exposed. The query console API accepts approved datasets, time windows, and row limits rather than arbitrary SQL.
+
+Run the Python tests from the service directory with `pytest`. The companion host-side collector and opt-in command adapter client are in `backend/telemetry_agent.py`; install from `backend/requirements.txt` and configure source endpoints in `backend/.env.example`. It polls node/queue/coin JSON endpoints concurrently, submits bounded telemetry batches, and uses a separate constrained worker pool to forward typed commands. See `backend/README.md` for payload formats.
 
 ## PostgreSQL schema
 

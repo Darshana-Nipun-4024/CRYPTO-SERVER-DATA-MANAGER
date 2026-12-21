@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from .hub import TelemetryHub
 from .ingest import BatchIngestor
 from .middleware import RequestBodyLimitMiddleware
+from .control_routes import agent_router, router as control_router
 from .repository import fetch_overview
 from .runtime_config import RuntimeConfig, RuntimeConfigStore
 from .routes import router
@@ -70,6 +71,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                AND to_regclass('public.telemetry_alerts') IS NOT NULL
                AND to_regclass('public.system_telemetry') IS NOT NULL
                AND to_regclass('public.sync_queue_telemetry') IS NOT NULL
+               AND to_regclass('public.storage_clusters') IS NOT NULL
+               AND to_regclass('public.storage_cluster_drives') IS NOT NULL
+               AND to_regclass('public.network_topology_links') IS NOT NULL
+               AND to_regclass('public.operational_runbooks') IS NOT NULL
+               AND to_regclass('public.backup_runs') IS NOT NULL
+               AND to_regclass('public.dashboard_commands') IS NOT NULL
                AND to_regclass('public.stream_throughput_1m') IS NOT NULL
                AND to_regclass('public.stream_coin_throughput_1m') IS NOT NULL
                AND to_regclass('public.system_usage_5m') IS NOT NULL
@@ -113,8 +120,8 @@ if settings.allowed_origins:
         CORSMiddleware,
         allow_origins=list(settings.allowed_origins),
         allow_credentials=False,
-        allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Control-Agent-Token"],
         max_age=600,
     )
 
@@ -146,6 +153,8 @@ async def readiness(request: Request):
 
 
 app.include_router(router)
+app.include_router(control_router)
+app.include_router(agent_router)
 
 
 @app.websocket("/api/v1/ws/telemetry")

@@ -113,6 +113,12 @@ async def update_runtime_settings(update: RuntimeConfigUpdate, request: Request)
                    AND to_regclass('public.telemetry_alerts') IS NOT NULL
                    AND to_regclass('public.system_telemetry') IS NOT NULL
                    AND to_regclass('public.sync_queue_telemetry') IS NOT NULL
+                   AND to_regclass('public.storage_clusters') IS NOT NULL
+                   AND to_regclass('public.storage_cluster_drives') IS NOT NULL
+                   AND to_regclass('public.network_topology_links') IS NOT NULL
+                   AND to_regclass('public.operational_runbooks') IS NOT NULL
+                   AND to_regclass('public.backup_runs') IS NOT NULL
+                   AND to_regclass('public.dashboard_commands') IS NOT NULL
                    AND to_regclass('public.stream_throughput_1m') IS NOT NULL
                    AND to_regclass('public.stream_coin_throughput_1m') IS NOT NULL
                    AND to_regclass('public.system_usage_5m') IS NOT NULL
