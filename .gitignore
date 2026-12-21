@@ -1,5 +1,11 @@
 node_modules/
 dist/
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+*.egg-info/
+fastapi_backend/data/
 .vite/
 .DS_Store
 .env
