@@ -13,8 +13,10 @@ os.environ["APP_ENV"] = "test"
 
 from app.ingest import BatchIngestor, IngestQueueFull  # noqa: E402
 from app.main import app  # noqa: E402
+from app.control_schemas import CommandCreate, QueryRequest, RunbookUpdate  # noqa: E402
 from app.schemas import StorageSample, TelemetryBatch  # noqa: E402
-from app.security import token_is_valid  # noqa: E402
+from app import security as security_module  # noqa: E402
+from app.security import require_control_agent_token, token_is_valid  # noqa: E402
 
 
 @pytest.mark.asyncio
@@ -107,6 +109,42 @@ def test_telemetry_batch_limits_total_records_and_requires_timezone():
         TelemetryBatch(streams=[{"direction": "ingest", "bytes_per_second": 10, "recorded_at": "2026-12-16T12:00:00"}])
 
 
+@pytest.mark.asyncio
+async def test_control_agent_auth_uses_distinct_registered_per_agent_secret(monkeypatch):
+    class AgentSecrets:
+        control_agent_tokens = {"agent-01": "agent-key-that-is-at-least-24-characters"}
+
+    monkeypatch.setattr(security_module, "settings", AgentSecrets())
+    await require_control_agent_token("agent-01", "agent-key-that-is-at-least-24-characters")
+    with pytest.raises(Exception) as denied:
+        await require_control_agent_token("agent-01", "wrong-agent-key")
+    assert denied.value.status_code == 401
+    with pytest.raises(Exception) as unregistered:
+        await require_control_agent_token("agent-02", "agent-key-that-is-at-least-24-characters")
+    assert unregistered.value.status_code == 403
+
+
+def test_control_commands_are_typed_and_dashboard_query_is_allowlisted():
+    with pytest.raises(ValueError, match="target_id is required"):
+        CommandCreate(command_type="cluster.scrub", target_agent="agent-1", idempotency_key="scrub-123456")
+    command = CommandCreate(
+        command_type="sync.pause", target_agent="agent-1", target_id="node-1", idempotency_key="pause-123456"
+    )
+    assert command.command_type.value == "sync.pause"
+    assert QueryRequest(dataset="system", hours=12, limit=50).dataset.value == "system"
+    with pytest.raises(ValueError, match="cannot recursively"):
+        RunbookUpdate(name="loop", steps=[{"command_type": "runbook.execute", "target_id": "loop"}])
+    assert "/api/v1/agents/commands/poll" in app.openapi()["paths"]
+    assert "/api/v1/query/execute" in app.openapi()["paths"]
+    paths = app.openapi()["paths"]
+    assert {
+        "/api/v1/dashboard/overview", "/api/v1/analytics/summary", "/api/v1/system/current",
+        "/api/v1/nodes", "/api/v1/sync/queue/current", "/api/v1/streams/history",
+        "/api/v1/clusters", "/api/v1/topology", "/api/v1/runbooks", "/api/v1/backups",
+        "/api/v1/query/execute",
+    }.issubset(paths)
+
+
 def test_timescale_schema_has_hypertables_caggs_policies_and_retention():
     schema = (Path(__file__).parents[1] / "sql" / "schema.sql").read_text()
     assert schema.count("create_hypertable(") == 5
@@ -115,6 +153,10 @@ def test_timescale_schema_has_hypertables_caggs_policies_and_retention():
     assert "stream_coin_throughput_1m" in schema
     assert "system_usage_5m" in schema
     assert "sync_queue_load_1m" in schema
+    assert "dashboard_commands" in schema
+    assert "operational_runbooks" in schema
+    assert "backup_runs" in schema
+    assert "network_topology_links" in schema
     assert "stream_throughput_1m" in schema
     assert "storage_usage_1h" in schema
     assert "node_sync_status_5m" in schema
