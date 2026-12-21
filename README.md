@@ -71,6 +71,43 @@ All responses are JSON. Unless `API_TOKEN` is empty in local development, send `
 
 The API applies Helmet security headers, a JSON body-size limit, per-IP rate limiting, input validation, sanitized internal errors, and optional bearer-token protection. Public Binance endpoints do not require a Binance API key. Never use a Binance secret key in this market-data-only service.
 
+## FastAPI / TimescaleDB backend (Python)
+
+A separate production-oriented FastAPI service is available under `fastapi_backend/`; it does not replace the existing Express service unless you choose to deploy it as the telemetry API. It targets Python 3.11+, PostgreSQL 14+, and TimescaleDB 2.14+.
+
+```bash
+cd fastapi_backend
+python -m venv .venv
+. .venv/bin/activate
+pip install -e '.[test]'
+cp .env.example .env
+# Edit TIMESCALEDB_URL and set TELEMETRY_API_TOKEN for production.
+python -m app.migrate
+uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
+```
+
+The API uses an asyncpg pool (`DB_POOL_MIN_SIZE` / `DB_POOL_MAX_SIZE`), bounded asynchronous ingestion queue and batched binary `COPY` into hypertables. Schema changes are separate from service startup by default; `AUTO_MIGRATE=true` is available only when the service is deliberately granted DDL permissions. The Dockerfile is at `fastapi_backend/Dockerfile`; run one worker per container because its in-process telemetry WebSocket hub is intentionally single-process.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/health/live`, `/health/ready` | Liveness and TimescaleDB readiness checks |
+| `GET` | `/api/v1/telemetry/overview` | Combined drive capacity, ingest/egress, node sync, and alert summary |
+| `GET` | `/api/v1/storage/drives`, `/api/v1/storage/history?hours=168` | Latest multi-drive capacity and hourly continuous aggregate |
+| `GET` | `/api/v1/streams/current`, `/api/v1/streams/history?hours=24` | Current aggregate/per-coin throughput and minute-level continuous aggregates |
+| `GET` | `/api/v1/nodes/sync`, `/api/v1/nodes/sync/history?hours=24` | Latest sync state and five-minute historical rollups |
+| `GET` | `/api/v1/system/current`, `/api/v1/system/history?hours=24` | Per-host CPU, memory, and load metrics |
+| `GET` | `/api/v1/sync/queue/current`, `/api/v1/sync/queue/history?hours=24` | Queue depth, active/failed work, and wait-time history |
+| `GET`, `PATCH` | `/api/v1/alerts`, `/api/v1/alerts/{alert_id}` | Critical/open alerts and acknowledge/resolve actions |
+| `POST` | `/api/v1/ingest/batch` | Queue a bounded batch of storage, per-coin streams, node sync, host resource, queue, and alert samples |
+| `GET` | `/api/v1/ingest/status` | Batch queue and writer health |
+| `WS` | `/api/v1/ws/telemetry` | Ready snapshot and live committed telemetry/alert updates |
+
+Protected REST calls use `Authorization: Bearer <TELEMETRY_API_TOKEN>`. If a token is configured, WebSocket clients send `{ "type": "auth", "token": "..." }` as their first JSON message. WebSocket origins are checked against `TELEMETRY_ALLOWED_ORIGINS` (or same-host origins when no list is configured). Production startup rejects missing/short API tokens. The schema defines five Timescale hypertables, indexes, compression/retention policies, and minute/hour/five-minute Continuous Aggregates for storage, streams, host resources, node sync, and queue health.
+
+The Settings screen includes the FastAPI base URL, bearer-key rotation, TimescaleDB connection URL, and pool-size controls. The database URL and rotated API key are write-only from the UI: the backend validates a replacement TimescaleDB pool before switching traffic, then saves credentials using Fernet encryption to `RUNTIME_CONFIG_FILE` with owner-only file permissions. Set `CONFIG_ENCRYPTION_KEY` from your secret manager (generate one with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`) and mount the runtime-config directory on persistent storage. Back up the encryption key separately. Without that key, saved credential updates are disabled and the Settings page reports that configuration remains environment-managed. The UI keeps its API bearer token in tab-scoped session storage; database credentials are never persisted in browser storage. When using Vite, `/api/v1` proxies to FastAPI on port 8000 and `/api` continues to proxy to Express on port 3001.
+
+Run the Python tests from the service directory with `pytest`. The companion host-side collector is in `backend/telemetry_agent.py`; install its dependencies from `backend/requirements.txt` and configure source endpoints in `backend/.env.example`. It samples host resources and partitions locally, polls optional node/queue/coin JSON endpoints concurrently, then submits bounded async batches. See `backend/README.md` for the adapter payload formats.
+
 ## PostgreSQL schema
 
 `server/db/schema.sql` defines:
