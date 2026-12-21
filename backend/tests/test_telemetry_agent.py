@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import asyncio
+import json
 import unittest
+
+import httpx
 
 from backend.telemetry_agent import AgentConfig, TelemetryAgent
 
@@ -9,8 +13,14 @@ class TelemetryAgentTests(unittest.TestCase):
     def setUp(self):
         self.config = AgentConfig(
             ingest_url="http://localhost:8000/api/v1/ingest/batch",
+            api_base_url="http://localhost:8000/api/v1",
             api_token="",
             source_token="",
+            control_agent_token="agent-secret",
+            control_adapter_token="",
+            control_adapter_url="http://localhost:9000/commands",
+            command_poll_interval_seconds=2,
+            command_concurrency=1,
             host_id="node-01",
             interval_seconds=10,
             request_timeout_seconds=2,
@@ -57,6 +67,37 @@ class TelemetryAgentTests(unittest.TestCase):
             remaining -= len(payload[category])
         self.assertEqual(sum(map(len, payload.values())), 4)
         self.assertEqual(payload["system"], [{"host_id": "h"}])
+
+    def test_control_execution_uses_isolated_adapter_and_reports_result(self):
+        async def exercise():
+            adapter_requests = []
+            api_requests = []
+
+            async def adapter_handler(request):
+                adapter_requests.append(request)
+                return httpx.Response(200, json={"accepted": True})
+
+            async def api_handler(request):
+                api_requests.append(request)
+                return httpx.Response(200, json={"ok": True})
+
+            queue = asyncio.Queue(maxsize=2)
+            await queue.put({
+                "command_id": "12345678-1234-1234-1234-123456789abc",
+                "command_type": "sync.pause", "target_id": "btc-node-01",
+                "args": {}, "attempts": 1,
+            })
+            await queue.put(None)
+            async with httpx.AsyncClient(transport=httpx.MockTransport(api_handler)) as api_client:
+                async with httpx.AsyncClient(transport=httpx.MockTransport(adapter_handler)) as adapter_client:
+                    await self.agent._command_worker(api_client, adapter_client, queue)
+            self.assertEqual(len(adapter_requests), 1)
+            self.assertEqual(json.loads(adapter_requests[0].content)["command_type"], "sync.pause")
+            self.assertEqual(len(api_requests), 1)
+            self.assertTrue(api_requests[0].url.path.endswith("/commands/12345678-1234-1234-1234-123456789abc/result"))
+            self.assertEqual(json.loads(api_requests[0].content)["status"], "succeeded")
+
+        asyncio.run(exercise())
 
 
 if __name__ == "__main__":

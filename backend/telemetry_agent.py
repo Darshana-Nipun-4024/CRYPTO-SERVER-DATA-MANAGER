@@ -19,7 +19,7 @@ from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit, urlunsplit
 from uuid import NAMESPACE_URL, uuid5
 
 import httpx
@@ -55,8 +55,14 @@ def env_float(name: str, default: float, minimum: float, maximum: float) -> floa
 @dataclass(frozen=True, slots=True)
 class AgentConfig:
     ingest_url: str
+    api_base_url: str
     api_token: str
     source_token: str
+    control_agent_token: str
+    control_adapter_token: str
+    control_adapter_url: str
+    command_poll_interval_seconds: float
+    command_concurrency: int
     host_id: str
     interval_seconds: float
     request_timeout_seconds: float
@@ -80,18 +86,47 @@ class AgentConfig:
             raise ValueError("TELEMETRY_API_URL must be an absolute http(s) URL")
         if parsed_ingest.username or parsed_ingest.password or parsed_ingest.query or parsed_ingest.fragment:
             raise ValueError("TELEMETRY_API_URL must not contain credentials, query parameters, or fragments")
+        configured_api_base = os.getenv("TELEMETRY_API_BASE_URL", "").strip()
+        if configured_api_base:
+            parsed_base = urlsplit(configured_api_base)
+            if parsed_base.scheme not in {"http", "https"} or not parsed_base.netloc or parsed_base.username or parsed_base.password or parsed_base.query or parsed_base.fragment:
+                raise ValueError("TELEMETRY_API_BASE_URL must be an absolute credential-free http(s) URL")
+            api_base_url = configured_api_base.rstrip("/")
+        else:
+            suffix = "/ingest/batch"
+            path = parsed_ingest.path[:-len(suffix)] if parsed_ingest.path.endswith(suffix) else parsed_ingest.path.rsplit("/", 1)[0]
+            api_base_url = urlunsplit((parsed_ingest.scheme, parsed_ingest.netloc, path.rstrip("/"), "", ""))
+        control_adapter_url = os.getenv("NODE_CONTROL_URL", "").strip()
+        if control_adapter_url:
+            parsed_control = urlsplit(control_adapter_url)
+            if parsed_control.scheme not in {"http", "https"} or not parsed_control.netloc:
+                raise ValueError("NODE_CONTROL_URL must be an absolute http(s) URL")
+            if parsed_control.username or parsed_control.password or parsed_control.query or parsed_control.fragment:
+                raise ValueError("NODE_CONTROL_URL must not include credentials, query parameters, or fragments")
+        control_agent_token = os.getenv("CONTROL_AGENT_TOKEN", "").strip()
+        if control_adapter_url and not control_agent_token:
+            raise ValueError("CONTROL_AGENT_TOKEN is required when NODE_CONTROL_URL enables command processing")
         sources = {
             "NODE_STATUS_URL": os.getenv("NODE_STATUS_URL", "").strip(),
             "SYNC_QUEUE_URL": os.getenv("SYNC_QUEUE_URL", "").strip(),
             "COIN_STREAMS_URL": os.getenv("COIN_STREAMS_URL", "").strip(),
         }
         for name, url in sources.items():
-            if url and (urlsplit(url).scheme not in {"http", "https"} or not urlsplit(url).netloc):
+            parsed = urlsplit(url) if url else None
+            if parsed and (parsed.scheme not in {"http", "https"} or not parsed.netloc):
                 raise ValueError(f"{name} must be an absolute http(s) URL")
+            if parsed and (parsed.username or parsed.password or parsed.query or parsed.fragment):
+                raise ValueError(f"{name} must not include credentials, query parameters, or fragments")
         return cls(
             ingest_url=ingest_url,
+            api_base_url=api_base_url,
             api_token=os.getenv("TELEMETRY_API_TOKEN", "").strip(),
             source_token=os.getenv("SOURCE_API_TOKEN", "").strip(),
+            control_agent_token=control_agent_token,
+            control_adapter_token=os.getenv("NODE_CONTROL_TOKEN", "").strip(),
+            control_adapter_url=control_adapter_url,
+            command_poll_interval_seconds=env_float("COMMAND_POLL_INTERVAL_SECONDS", 3, 1, 60),
+            command_concurrency=env_int("COMMAND_CONCURRENCY", 2, 1, 8),
             host_id=host,
             interval_seconds=env_float("AGENT_INTERVAL_SECONDS", 10, 1, 3600),
             request_timeout_seconds=env_float("AGENT_REQUEST_TIMEOUT_SECONDS", 4, 0.2, 60),
@@ -122,34 +157,65 @@ class TelemetryAgent:
         timeout = httpx.Timeout(self.config.request_timeout_seconds, connect=min(2.0, self.config.request_timeout_seconds))
         headers = {"Authorization": f"Bearer {self.config.api_token}"} if self.config.api_token else {}
         source_headers = {"Authorization": f"Bearer {self.config.source_token}"} if self.config.source_token else {}
-        async with httpx.AsyncClient(limits=limits, timeout=timeout, headers=headers) as ingest_client, \
-                   httpx.AsyncClient(limits=limits, timeout=timeout, headers=source_headers) as source_client:
-            psutil.cpu_percent(interval=None)  # prime the non-blocking CPU delta sampler
-            LOG.info("telemetry agent started host=%s interval=%ss", self.config.host_id, self.config.interval_seconds)
-            while not self._stop.is_set():
-                started = time.monotonic()
-                try:
-                    payload = await self.collect(source_client)
-                    if self._outbox.maxlen and len(self._outbox) == self._outbox.maxlen:
-                        self._dropped_batches += 1
-                    self._outbox.append(payload)
-                    if self._dropped_batches:
-                        LOG.warning("bounded outbox dropped %d old telemetry batch(es)", self._dropped_batches)
-                        self._dropped_batches = 0
-                    await self._flush_one(ingest_client)
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    LOG.exception("telemetry sampling cycle failed")
-                remaining = max(0, self.config.interval_seconds - (time.monotonic() - started))
-                try:
-                    await asyncio.wait_for(self._stop.wait(), timeout=remaining)
-                except TimeoutError:
-                    pass
-            # Best-effort graceful drain; bounded by the configured request timeout.
-            while self._outbox:
-                if not await self._flush_one(ingest_client):
-                    break
+        control_headers = {"X-Control-Agent-Token": self.config.control_agent_token} if self.config.control_agent_token else {}
+        adapter_headers = {"Authorization": f"Bearer {self.config.control_adapter_token}"} if self.config.control_adapter_token else {}
+        async with (
+            httpx.AsyncClient(limits=limits, timeout=timeout, headers=headers) as ingest_client,
+            httpx.AsyncClient(limits=limits, timeout=timeout, headers=source_headers) as source_client,
+            httpx.AsyncClient(limits=limits, timeout=timeout, headers=control_headers) as control_client,
+            httpx.AsyncClient(limits=limits, timeout=timeout, headers=adapter_headers) as adapter_client,
+        ):
+            command_queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=32)
+            workers: list[asyncio.Task] = []
+            poller: asyncio.Task | None = None
+            if self.config.control_adapter_url:
+                poller = asyncio.create_task(self._poll_commands(control_client, command_queue), name="csdm-command-poller")
+                workers = [
+                    asyncio.create_task(self._command_worker(control_client, adapter_client, command_queue), name=f"csdm-command-worker-{index}")
+                    for index in range(self.config.command_concurrency)
+                ]
+            elif self.config.api_token:
+                LOG.info("command polling disabled; set NODE_CONTROL_URL to enable the isolated control adapter")
+            try:
+                psutil.cpu_percent(interval=None)  # prime the non-blocking CPU delta sampler
+                LOG.info("telemetry agent started host=%s interval=%ss", self.config.host_id, self.config.interval_seconds)
+                while not self._stop.is_set():
+                    started = time.monotonic()
+                    try:
+                        payload = await self.collect(source_client)
+                        if self._outbox.maxlen and len(self._outbox) == self._outbox.maxlen:
+                            self._dropped_batches += 1
+                        self._outbox.append(payload)
+                        if self._dropped_batches:
+                            LOG.warning("bounded outbox dropped %d old telemetry batch(es)", self._dropped_batches)
+                            self._dropped_batches = 0
+                        await self._flush_one(ingest_client)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        LOG.exception("telemetry sampling cycle failed")
+                    remaining = max(0, self.config.interval_seconds - (time.monotonic() - started))
+                    try:
+                        await asyncio.wait_for(self._stop.wait(), timeout=remaining)
+                    except TimeoutError:
+                        pass
+                while self._outbox:
+                    if not await self._flush_one(ingest_client):
+                        break
+            finally:
+                if poller is not None:
+                    poller.cancel()
+                    await asyncio.gather(poller, return_exceptions=True)
+                if workers:
+                    try:
+                        await asyncio.wait_for(command_queue.join(), timeout=self.config.request_timeout_seconds * 2)
+                        for _ in workers:
+                            command_queue.put_nowait(None)
+                        await asyncio.wait_for(asyncio.gather(*workers), timeout=self.config.request_timeout_seconds * 2)
+                    except TimeoutError:
+                        for worker in workers:
+                            worker.cancel()
+                        await asyncio.gather(*workers, return_exceptions=True)
 
     def stop(self) -> None:
         self._stop.set()
@@ -310,6 +376,96 @@ class TelemetryAgent:
             except (TypeError, ValueError):
                 LOG.debug("skipping malformed coin stream record")
         return results
+
+    async def _poll_commands(
+        self,
+        api_client: httpx.AsyncClient,
+        command_queue: asyncio.Queue[dict[str, Any] | None],
+    ) -> None:
+        while not self._stop.is_set():
+            free_slots = command_queue.maxsize - command_queue.qsize()
+            if free_slots > 0:
+                params = urlencode({"agent_id": self.config.host_id, "limit": min(8, free_slots)})
+                try:
+                    response = await api_client.post(f"{self.config.api_base_url}/agents/commands/poll?{params}")
+                    response.raise_for_status()
+                    result = response.json()
+                    for command in result.get("data", []) if isinstance(result, dict) else []:
+                        if isinstance(command, dict):
+                            command_queue.put_nowait(command)
+                except (httpx.HTTPError, ValueError, asyncio.QueueFull) as exc:
+                    LOG.warning("command poll failed (%s)", type(exc).__name__)
+            try:
+                await asyncio.wait_for(self._stop.wait(), timeout=self.config.command_poll_interval_seconds)
+            except TimeoutError:
+                pass
+
+    async def _command_worker(
+        self,
+        api_client: httpx.AsyncClient,
+        adapter_client: httpx.AsyncClient,
+        command_queue: asyncio.Queue[dict[str, Any] | None],
+    ) -> None:
+        while True:
+            command = await command_queue.get()
+            try:
+                if command is None:
+                    return
+                command_id = str(command.get("command_id", ""))
+                result: dict[str, Any] = {}
+                status_value = "succeeded"
+                detail = ""
+                try:
+                    response = await adapter_client.post(
+                        self.config.control_adapter_url,
+                        json={
+                            "command_id": command_id,
+                            "command_type": command.get("command_type"),
+                            "target_id": command.get("target_id"),
+                            "args": command.get("args", {}),
+                            "attempt": command.get("attempts", 1),
+                            "agent_id": self.config.host_id,
+                        },
+                        headers={"Idempotency-Key": command_id},
+                    )
+                    response.raise_for_status()
+                    try:
+                        body = response.json()
+                        result = body if isinstance(body, dict) else {"response": body}
+                    except ValueError:
+                        result = {"accepted": True, "http_status": response.status_code}
+                except (httpx.HTTPError, ValueError) as exc:
+                    status_value = "failed"
+                    detail = f"Control adapter request failed ({type(exc).__name__})"
+                    LOG.warning("command %s failed at control adapter (%s)", command_id, type(exc).__name__)
+                await self._report_command(api_client, command_id, status_value, result, detail)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                LOG.exception("unexpected command-worker error")
+            finally:
+                command_queue.task_done()
+
+    async def _report_command(
+        self,
+        api_client: httpx.AsyncClient,
+        command_id: str,
+        command_status: str,
+        result: dict[str, Any],
+        detail: str,
+    ) -> None:
+        if not command_id:
+            LOG.error("refusing to report command result without command_id")
+            return
+        params = urlencode({"agent_id": self.config.host_id})
+        try:
+            response = await api_client.post(
+                f"{self.config.api_base_url}/agents/commands/{command_id}/result?{params}",
+                json={"status": command_status, "result": result, "detail": detail},
+            )
+            response.raise_for_status()
+        except httpx.HTTPError as exc:
+            LOG.warning("could not report command result id=%s (%s); lease retry will recover it", command_id, type(exc).__name__)
 
     async def _flush_one(self, client: httpx.AsyncClient) -> bool:
         if not self._outbox:

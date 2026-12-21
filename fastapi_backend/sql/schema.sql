@@ -215,3 +215,78 @@ SELECT add_compression_policy('system_telemetry', INTERVAL '7 days', if_not_exis
 SELECT add_compression_policy('sync_queue_telemetry', INTERVAL '7 days', if_not_exists => TRUE);
 SELECT add_retention_policy('system_telemetry', INTERVAL '90 days', if_not_exists => TRUE);
 SELECT add_retention_policy('sync_queue_telemetry', INTERVAL '90 days', if_not_exists => TRUE);
+
+-- Mutable dashboard inventory/configuration and durable control-plane outbox.
+CREATE TABLE IF NOT EXISTS storage_clusters (
+    cluster_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    name text NOT NULL,
+    cluster_type text NOT NULL,
+    health text NOT NULL DEFAULT 'unknown',
+    mount_path text NOT NULL,
+    metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS storage_clusters_name_idx ON storage_clusters (name);
+CREATE TABLE IF NOT EXISTS storage_cluster_drives (
+    cluster_id uuid NOT NULL REFERENCES storage_clusters(cluster_id) ON DELETE CASCADE,
+    drive_id uuid NOT NULL REFERENCES storage_drives(drive_id) ON DELETE CASCADE,
+    PRIMARY KEY (cluster_id, drive_id)
+);
+
+CREATE TABLE IF NOT EXISTS network_topology_links (
+    link_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    source_id text NOT NULL,
+    target_id text NOT NULL,
+    link_type text NOT NULL,
+    status text NOT NULL DEFAULT 'unknown',
+    metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (source_id, target_id, link_type)
+);
+
+CREATE TABLE IF NOT EXISTS operational_runbooks (
+    runbook_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    name text NOT NULL UNIQUE,
+    description text NOT NULL DEFAULT '',
+    enabled boolean NOT NULL DEFAULT true,
+    steps jsonb NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS operational_runbooks_enabled_idx ON operational_runbooks (enabled, name);
+
+CREATE TABLE IF NOT EXISTS backup_runs (
+    backup_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    command_id uuid UNIQUE,
+    target_id text NOT NULL,
+    backup_type text NOT NULL CHECK (backup_type IN ('full','incremental','snapshot')),
+    status text NOT NULL CHECK (status IN ('queued','running','completed','failed','cancelled')),
+    bytes_total bigint NOT NULL DEFAULT 0 CHECK (bytes_total >= 0),
+    details jsonb NOT NULL DEFAULT '{}'::jsonb,
+    started_at timestamptz NOT NULL DEFAULT now(),
+    finished_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS backup_runs_status_time_idx ON backup_runs (status, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS dashboard_commands (
+    command_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    command_type text NOT NULL CHECK (command_type IN (
+      'sync.pause','sync.resume','sync.retry','node.drain','cluster.scrub',
+      'cluster.rebalance','backup.start','runbook.execute'
+    )),
+    target_agent text NOT NULL,
+    target_id text,
+    args jsonb NOT NULL DEFAULT '{}'::jsonb,
+    status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','running','succeeded','failed','cancelled')),
+    idempotency_key text NOT NULL UNIQUE,
+    claimed_by text,
+    lease_expires_at timestamptz,
+    attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    result jsonb NOT NULL DEFAULT '{}'::jsonb,
+    detail text NOT NULL DEFAULT '',
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS dashboard_commands_pending_idx ON dashboard_commands (created_at, command_id) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS dashboard_commands_target_idx ON dashboard_commands (target_agent, status, created_at DESC);
